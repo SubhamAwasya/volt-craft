@@ -1,5 +1,31 @@
 #import "slider_popover.h"
 #import "battery_core.h"
+#import "version.h"
+
+// Symmetrically centered version pill badge
+@interface VersionBadgeView : NSView
+@property (nonatomic, copy) NSString *versionText;
+@end
+
+@implementation VersionBadgeView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSBezierPath *bgPath = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:self.bounds.size.height / 2.0 yRadius:self.bounds.size.height / 2.0];
+    [[NSColor colorWithCalibratedWhite:0.22 alpha:0.45] setFill];
+    [bgPath fill];
+
+    if (!self.versionText.length) return;
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.65 alpha:1.0]
+    };
+    NSSize textSize = [self.versionText sizeWithAttributes:attrs];
+    NSRect textRect = NSMakeRect((self.bounds.size.width - textSize.width) / 2.0,
+                                 (self.bounds.size.height - textSize.height) / 2.0,
+                                 textSize.width,
+                                 textSize.height);
+    [self.versionText drawInRect:textRect withAttributes:attrs];
+}
+@end
 
 // Modern, symmetrically centered action pill button
 @interface ActionPillButton : NSButton
@@ -22,28 +48,36 @@
 
 - (void)drawRect:(NSRect)dirtyRect {
     // 1. Draw pill background and border
+    CGFloat alphaMult = self.isEnabled ? 1.0 : 0.45;
     NSBezierPath *bgPath = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7.0 yRadius:7.0];
     if (self.isActive && self.accentColor) {
-        [[self.accentColor colorWithAlphaComponent:0.25] setFill];
+        [[self.accentColor colorWithAlphaComponent:0.25 * alphaMult] setFill];
         [bgPath fill];
-        [[self.accentColor colorWithAlphaComponent:0.85] setStroke];
+        [[self.accentColor colorWithAlphaComponent:0.85 * alphaMult] setStroke];
         [bgPath setLineWidth:1.0];
         [bgPath stroke];
     } else {
-        [[NSColor colorWithCalibratedWhite:0.20 alpha:0.45] setFill];
+        [[NSColor colorWithCalibratedWhite:0.20 alpha:0.45 * alphaMult] setFill];
         [bgPath fill];
-        [[NSColor colorWithCalibratedWhite:0.35 alpha:0.30] setStroke];
+        [[NSColor colorWithCalibratedWhite:0.35 alpha:0.30 * alphaMult] setStroke];
         [bgPath setLineWidth:0.5];
         [bgPath stroke];
     }
 
-    if (self.cell.isHighlighted) {
+    if (self.isEnabled && self.cell.isHighlighted) {
         [[NSColor colorWithCalibratedWhite:1.0 alpha:0.12] setFill];
         [bgPath fill];
     }
 
     // 2. Measure text and icon to center them together as a unified visual block
-    NSColor *textColor = (self.isActive && self.accentColor) ? self.accentColor : [NSColor colorWithCalibratedWhite:0.85 alpha:1.0];
+    NSColor *textColor;
+    if (!self.isEnabled) {
+        textColor = [NSColor colorWithCalibratedWhite:0.45 alpha:1.0];
+    } else if (self.isActive && self.accentColor) {
+        textColor = self.accentColor;
+    } else {
+        textColor = [NSColor colorWithCalibratedWhite:0.85 alpha:1.0];
+    }
     NSFont *font = [NSFont systemFontOfSize:10.5 weight:self.isActive ? NSFontWeightSemibold : NSFontWeightMedium];
     NSDictionary *attrs = @{
         NSFontAttributeName: font,
@@ -71,7 +105,7 @@
     if (icon) {
         CGFloat iconY = round((self.bounds.size.height - iconH) / 2.0);
         NSRect iconRect = NSMakeRect(startX, iconY, iconW, iconH);
-        [icon drawInRect:iconRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        [icon drawInRect:iconRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:self.isEnabled ? 1.0 : 0.5 respectFlipped:YES hints:nil];
     }
 
     // 4. Draw Text
@@ -98,7 +132,6 @@
 @end
 
 @implementation SliderPopoverViewController
-
 - (void)loadView {
     // Symmetrical 330 x 334 pt canvas
     NSRect frame = NSMakeRect(0, 0, 330, 334);
@@ -126,6 +159,13 @@
     self.statusLabel.textColor = [NSColor colorWithCalibratedWhite:0.65 alpha:1.0];
     self.statusLabel.bezeled = NO; self.statusLabel.drawsBackground = NO; self.statusLabel.editable = NO;
     [root addSubview:self.statusLabel];
+
+    // Version Pill Badge (Horizontally & vertically centered, aligned with gear button)
+    VersionBadgeView *versionBadge = [[VersionBadgeView alloc] initWithFrame:NSMakeRect(236, 289, 46, 20)];
+    versionBadge.versionText = [NSString stringWithFormat:@"v%s", VOLTCRAFT_VERSION_STRING];
+    versionBadge.toolTip = [NSString stringWithFormat:@"VoltCraft Pro v%s (Build %s • %s)",
+                            VOLTCRAFT_VERSION_STRING, VOLTCRAFT_BUILD_NUMBER, VOLTCRAFT_BUILD_DATE];
+    [root addSubview:versionBadge];
 
     // Settings Gear Button (Aligned at right: 290 to 316)
     NSButton *settingsBtn = [[NSButton alloc] initWithFrame:NSMakeRect(290, 286, 26, 26)];
@@ -258,6 +298,11 @@
     [self refreshUI];
 }
 
+- (void)viewWillAppear {
+    [super viewWillAppear];
+    [self refreshUI];
+}
+
 // Helper to style preset pill buttons with active accent glow
 - (void)updatePresetButton:(NSButton *)btn isSelected:(BOOL)selected {
     btn.bordered = NO;
@@ -292,13 +337,17 @@
 // Helper to style action pill buttons with perfectly centered icon + label and balanced padding
 - (void)styleActionButton:(ActionPillButton *)btn
                    active:(BOOL)active
+                  enabled:(BOOL)enabled
               accentColor:(NSColor *)accentColor
                     title:(NSString *)title
-                 iconName:(NSString *)iconName {
+                 iconName:(NSString *)iconName
+                  toolTip:(NSString *)toolTip {
     btn.isActive = active;
+    btn.enabled = enabled;
     btn.accentColor = accentColor;
     btn.actionTitle = title;
     btn.iconSymbolName = iconName;
+    btn.toolTip = toolTip;
     [btn setNeedsDisplay:YES];
 }
 
@@ -333,35 +382,48 @@
         [self updatePresetButton:btn isSelected:isMatch];
     }
 
-    // Refresh Action Button 1: Stop Charge (Cyan when holding/active)
+    // Refresh Action Button 1: Stop Charge (Cyan when holding/active on AC)
     BOOL isHolding = tel.externalConnected && (cfg->chargeLimit == tel.currentCapacity || state == ChargeStateHoldingLimit);
     BOOL stopActive = isHolding && !cfg->isDischarging && !cfg->isTopUpActive;
     NSColor *cyanColor = [NSColor colorWithCalibratedRed:0.0 green:0.82 blue:1.0 alpha:1.0];
     NSString *stopTitle = stopActive ? @"Holding" : @"Stop Charge";
+    NSString *stopTip = tel.externalConnected ? @"Hold battery charge at current level and bypass AC power."
+                                              : @"Requires AC power connected to hold or bypass charge.";
     [self styleActionButton:self.stopChargeButton
                      active:stopActive
+                    enabled:tel.externalConnected
                 accentColor:cyanColor
                       title:stopTitle
-                   iconName:@"bolt.slash.fill"];
+                   iconName:@"bolt.slash.fill"
+                    toolTip:stopTip];
 
-    // Refresh Action Button 2: Top Up (Green when active)
+    // Refresh Action Button 2: Top Up (Green when active on AC)
+    BOOL topUpActive = tel.externalConnected && cfg->isTopUpActive;
     NSColor *greenColor = [NSColor colorWithCalibratedRed:0.20 green:0.85 blue:0.40 alpha:1.0];
-    NSString *topUpTitle = cfg->isTopUpActive ? @"Active" : @"Top Up";
+    NSString *topUpTitle = topUpActive ? @"Active" : @"Top Up";
+    NSString *topUpTip = tel.externalConnected ? @"Temporarily charge battery to 100% full capacity."
+                                               : @"Requires AC power connected to top up.";
     [self styleActionButton:self.topUpButton
-                     active:cfg->isTopUpActive
+                     active:topUpActive
+                    enabled:tel.externalConnected
                 accentColor:greenColor
                       title:topUpTitle
-                   iconName:@"bolt.fill"];
+                   iconName:@"bolt.fill"
+                    toolTip:topUpTip];
 
-    // Refresh Action Button 3: Discharge (Orange when active)
-    BOOL dischActive = (cfg->isDischarging || state == ChargeStateDischarging);
+    // Refresh Action Button 3: Discharge (Orange when active on AC)
+    BOOL dischActive = tel.externalConnected && (cfg->isDischarging || state == ChargeStateDischarging);
     NSColor *orangeColor = [NSColor systemOrangeColor];
     NSString *dischTitle = dischActive ? @"Discharging" : @"Discharge";
+    NSString *dischTip = tel.externalConnected ? @"Forcibly discharge battery down to limit while connected to AC."
+                                               : @"Already running on battery power.";
     [self styleActionButton:self.dischargeButton
                      active:dischActive
+                    enabled:tel.externalConnected
                 accentColor:orangeColor
                       title:dischTitle
-                   iconName:@"arrow.down"];
+                   iconName:@"arrow.down"
+                    toolTip:dischTip];
 
     // Footer Telemetry: Voltage & Live Power Flow
     double volts = tel.voltageMv / 1000.0;

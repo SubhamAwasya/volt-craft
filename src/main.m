@@ -1,9 +1,11 @@
 #import <Cocoa/Cocoa.h>
 #import "battery_core.h"
 #import "menu_bar.h"
+#import "version.h"
 
 static void printUsage(const char *prog) {
-    printf("VoltCraft Pro - Ultra-Lightweight macOS Battery & Charge Controller\n");
+    printf("VoltCraft Pro v%s (Build %s) - Ultra-Lightweight macOS Battery & Charge Controller\n",
+           VOLTCRAFT_VERSION_STRING, VOLTCRAFT_BUILD_NUMBER);
     printf("Usage: %s [command] [options]\n\n", prog);
     printf("Commands:\n");
     printf("  (none) / app                Launch the full VoltCraft Pro Dashboard Window & Menu Bar\n");
@@ -32,7 +34,8 @@ static void printStatus(void) {
 
     printf("\n");
     printf("============================================================\n");
-    printf("                 VoltCraft Pro — System Status              \n");
+    printf("         VoltCraft Pro v%s (Build %s) — System Status       \n",
+           VOLTCRAFT_VERSION_STRING, VOLTCRAFT_BUILD_NUMBER);
     printf("============================================================\n");
     printf("Battery Level:         %d%%\n", tel.currentCapacity);
     printf("Power State:           %s\n", [getChargeStateDescription(state) UTF8String]);

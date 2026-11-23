@@ -7,6 +7,7 @@
 #import "battery_core.h"
 
 NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL externalConnected, BOOL isCharging);
+NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BOOL externalConnected, BOOL isCharging, CGFloat animPhase);
 
 @interface VoltCraftAppDelegate : NSObject <NSApplicationDelegate, SliderPopoverDelegate>
 
@@ -14,7 +15,10 @@ NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL exter
 @property (nonatomic, strong) NSPopover *popover;
 @property (nonatomic, strong) SliderPopoverViewController *popoverVC;
 @property (nonatomic, strong) NSTimer *refreshTimer;
+@property (nonatomic, strong) NSTimer *animationTimer;
+@property (nonatomic, assign) CGFloat animPhase;
 @property (nonatomic, strong) MainWindowController *mainController;
+@property (nonatomic, assign) CFRunLoopSourceRef powerSourceRunLoopSource;
 
 - (void)updateStatus;
 - (void)togglePopover:(id)sender;

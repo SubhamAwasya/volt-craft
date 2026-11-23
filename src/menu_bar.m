@@ -1,4 +1,17 @@
 #import "menu_bar.h"
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
+
+static void powerSourceChangedCallback(void *context) {
+    VoltCraftAppDelegate *delegate = (__bridge VoltCraftAppDelegate *)context;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        runEngineCycle();
+        [delegate updateStatus];
+        if (delegate.popover.isShown) {
+            [delegate.popoverVC refreshUI];
+        }
+    });
+}
 #import "battery_core.h"
 #import "slider_popover.h"
 
@@ -155,6 +168,10 @@ static void drawStatusContent(NSString *pctStr, NSDictionary *attrs, NSRect body
 }
 
 NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL externalConnected, BOOL isCharging) {
+    return createVoltCraftStatusIconAnimated(percentage, state, externalConnected, isCharging, 0.0);
+}
+
+NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BOOL externalConnected, BOOL isCharging, CGFloat animPhase) {
     VoltCraftConfig *cfg = getProConfig();
     CGFloat totalW = (cfg->iconWidth >= 26 && cfg->iconWidth <= 46) ? (CGFloat)cfg->iconWidth : 36.0;
     CGFloat totalH = 15.5;
@@ -212,8 +229,9 @@ NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL exter
         } else {
             // Dynamic State Colors
             if (state == ChargeStateNormalCharging || state == ChargeStateTopUp) {
-                // Charging: Vibrant Apple Green
-                fillColor = [NSColor colorWithCalibratedRed:0.20 green:0.82 blue:0.40 alpha:1.0];
+                // Charging: Vibrant Apple Green with subtle breathing pulse
+                CGFloat pulseAlpha = 0.88 + 0.12 * sin(animPhase * M_PI * 2.0);
+                fillColor = [NSColor colorWithCalibratedRed:0.20 green:0.85 blue:0.40 alpha:pulseAlpha];
             } else if (state == ChargeStateDischarging) {
                 // Forced Discharge: Active Alert Amber/Orange
                 fillColor = [NSColor colorWithCalibratedRed:1.0 green:0.62 blue:0.12 alpha:1.0];
@@ -355,6 +373,21 @@ NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL exter
                                                        selector:@selector(onTimerTick)
                                                        userInfo:nil
                                                         repeats:YES];
+
+    // Real-time instantaneous notification when charger is connected or disconnected
+    self.powerSourceRunLoopSource = IOPSNotificationCreateRunLoopSource(powerSourceChangedCallback, (__bridge void *)self);
+    if (self.powerSourceRunLoopSource) {
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), self.powerSourceRunLoopSource, kCFRunLoopDefaultMode);
+    }
+}
+
+- (void)dealloc {
+    if (self.powerSourceRunLoopSource) {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), self.powerSourceRunLoopSource, kCFRunLoopDefaultMode);
+        CFRelease(self.powerSourceRunLoopSource);
+        self.powerSourceRunLoopSource = NULL;
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)onTimerTick {
@@ -369,9 +402,33 @@ NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL exter
     BatteryTelemetry tel = getBatteryTelemetry();
     ChargeState state = getOverallChargeState();
 
+    // Subtle charging animation: active when actively charging on AC
+    BOOL shouldAnimate = tel.externalConnected && (state == ChargeStateNormalCharging || state == ChargeStateTopUp);
+    if (shouldAnimate && !self.animationTimer) {
+        __weak typeof(self) weakSelf = self;
+        self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.animPhase += 0.05;
+            if (strongSelf.animPhase > 1.0) strongSelf.animPhase -= 1.0;
+            [strongSelf renderStatusBarIcon];
+        }];
+    } else if (!shouldAnimate && self.animationTimer) {
+        [self.animationTimer invalidate];
+        self.animationTimer = nil;
+        self.animPhase = 0.0;
+    }
+
+    [self renderStatusBarIcon];
+}
+
+- (void)renderStatusBarIcon {
+    BatteryTelemetry tel = getBatteryTelemetry();
+    ChargeState state = getOverallChargeState();
+
     NSStatusBarButton *button = self.statusItem.button;
     if (button) {
-        button.image = createVoltCraftStatusIcon(tel.currentCapacity, state, tel.externalConnected, tel.isCharging);
+        button.image = createVoltCraftStatusIconAnimated(tel.currentCapacity, state, tel.externalConnected, tel.isCharging, self.animPhase);
         button.imagePosition = NSImageOnly;
         button.title = @"";
     }
@@ -436,17 +493,20 @@ NSImage *createVoltCraftStatusIcon(int percentage, ChargeState state, BOOL exter
 
     NSMenuItem *topUpItem = [[NSMenuItem alloc] initWithTitle:@"Top Up to 100%" action:@selector(onQuickTopUp) keyEquivalent:@"t"];
     topUpItem.target = self;
-    if (cfg->isTopUpActive) topUpItem.state = NSControlStateValueOn;
+    if (tel.externalConnected && cfg->isTopUpActive) topUpItem.state = NSControlStateValueOn;
+    topUpItem.enabled = tel.externalConnected;
     [menu addItem:topUpItem];
 
     NSMenuItem *stopItem = [[NSMenuItem alloc] initWithTitle:@"Stop Charging (Hold Current)" action:@selector(onQuickStopCharge) keyEquivalent:@"h"];
     stopItem.target = self;
-    if (cfg->chargeLimit == tel.currentCapacity && !cfg->isDischarging && !cfg->isTopUpActive) stopItem.state = NSControlStateValueOn;
+    if (tel.externalConnected && cfg->chargeLimit == tel.currentCapacity && !cfg->isDischarging && !cfg->isTopUpActive) stopItem.state = NSControlStateValueOn;
+    stopItem.enabled = tel.externalConnected;
     [menu addItem:stopItem];
 
     NSMenuItem *disItem = [[NSMenuItem alloc] initWithTitle:@"Discharge Battery" action:@selector(onQuickDischarge) keyEquivalent:@"d"];
     disItem.target = self;
-    if (cfg->isDischarging) disItem.state = NSControlStateValueOn;
+    if (tel.externalConnected && cfg->isDischarging) disItem.state = NSControlStateValueOn;
+    disItem.enabled = tel.externalConnected;
     [menu addItem:disItem];
 
     [menu addItem:[NSMenuItem separatorItem]];

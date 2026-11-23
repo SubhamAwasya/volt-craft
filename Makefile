@@ -26,6 +26,8 @@ app: $(TARGET)
 	cp $(TARGET) $(APP_DIR)/VoltCraft
 	cp Info.plist $(APP_NAME)/Contents/Info.plist
 	cp AppIcon.icns $(APP_NAME)/Contents/Resources/AppIcon.icns
+	cp install_helper.sh $(APP_NAME)/Contents/Resources/install_helper.sh
+	chmod +x $(APP_NAME)/Contents/Resources/install_helper.sh
 	echo -n "APPL????" > $(APP_NAME)/Contents/PkgInfo
 	codesign --force --deep -s - $(APP_NAME)
 

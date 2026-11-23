@@ -1,5 +1,6 @@
 #import "settings_tab_views.h"
 #import "battery_core.h"
+#import "version.h"
 #import "menu_bar.h"
 
 // --- Shared Base Card ---
@@ -809,10 +810,11 @@ static NSButton *addSwitchRow(NSView *card, NSString *title, NSString *subtext, 
     addCardHeader(card2, @"About VoltCraft", 96);
 
     NSTextField *about = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 44, 650, 45)];
-    about.stringValue =
+    about.stringValue = [NSString stringWithFormat:
         @"VoltCraft Pro — Ultra-Lightweight macOS Battery & Charge Controller\n"
-        @"Version 1.0.0 (Native Apple Silicon & Intel Universal)\n"
-        @"Architecture: Native AppKit + IOKit + AppleSMC + PowerUI • Size: 154 KB";
+        @"Version %s (Build %s • %s • Native Apple Silicon & Intel Universal)\n"
+        @"Architecture: Native AppKit + IOKit + AppleSMC + PowerUI • Size: ~154 KB",
+        VOLTCRAFT_VERSION_STRING, VOLTCRAFT_BUILD_NUMBER, VOLTCRAFT_BUILD_DATE];
     about.font = [NSFont systemFontOfSize:12];
     about.textColor = [NSColor colorWithCalibratedWhite:0.8 alpha:1.0];
     about.bezeled = NO; about.drawsBackground = NO; about.editable = NO;
@@ -828,16 +830,48 @@ static NSButton *addSwitchRow(NSView *card, NSString *title, NSString *subtext, 
 }
 
 - (void)onInstallHelperClicked:(id)sender {
-    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-    [pasteboard clearContents];
-    NSString *cmd = @"cd /Users/shubham/Playground/REA/voltcraft && sudo ./install_helper.sh";
-    [pasteboard setString:cmd forType:NSPasteboardTypeString];
+    BOOL helperActive = isHelperInstalledAndRunning();
+    if (helperActive) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Privileged Helper is Active";
+        alert.informativeText = @"The VoltCraft SMC & MagSafe helper daemon is installed, running, and responding to commands.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
 
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = @"Helper Install Command Copied";
-    alert.informativeText = [NSString stringWithFormat:@"Run this command in Terminal to activate the privileged helper:\n\n%@", cmd];
-    [alert addButtonWithTitle:@"OK"];
-    [alert runModal];
+    NSString *scriptPath = [[NSBundle mainBundle] pathForResource:@"install_helper" ofType:@"sh"];
+    if (!scriptPath || ![[NSFileManager defaultManager] fileExistsAtPath:scriptPath]) {
+        scriptPath = @"/Users/shubham/Playground/REA/voltcraft/install_helper.sh";
+    }
+
+    NSString *appleScriptSource = [NSString stringWithFormat:
+        @"do shell script \"/bin/bash '%@'\" with administrator privileges", scriptPath];
+
+    NSDictionary *errorDict = nil;
+    NSAppleScript *appleScript = [[NSAppleScript alloc] initWithSource:appleScriptSource];
+    NSAppleEventDescriptor *res = [appleScript executeAndReturnError:&errorDict];
+
+    if (res != nil && !errorDict) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Helper Installed Successfully!";
+        alert.informativeText = @"The privileged helper has been activated. Low-limit charge capping (< 80%) and forced AC discharge are now unlocked.";
+        [alert addButtonWithTitle:@"Great"];
+        [alert runModal];
+        [self refreshUI];
+    } else {
+        // Fallback: Copy to clipboard if user cancelled or error occurred
+        NSString *cmd = [NSString stringWithFormat:@"sudo /bin/bash '%@'", scriptPath];
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        [pasteboard clearContents];
+        [pasteboard setString:cmd forType:NSPasteboardTypeString];
+
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Installation Helper Command Copied";
+        alert.informativeText = [NSString stringWithFormat:@"You can also paste and run this command directly in Terminal:\n\n%@", cmd];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
 }
 
 - (void)onResetDefaults:(id)sender {

@@ -1,6 +1,8 @@
 #import "battery_core.h"
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <sys/socket.h>
@@ -388,8 +390,7 @@ BOOL setChargeLimit(int limit, NSError **error) {
     gConfig.chargeLimit = limit;
 
     BatteryTelemetry tel = getBatteryTelemetry();
-    BOOL isPluggedIn = tel.externalConnected || gConfig.isDischarging;
-    if (isPluggedIn) {
+    if (tel.externalConnected) {
         if (tel.currentCapacity > limit) {
             // Lowered slider below current percentage -> Auto Discharge to target limit
             gConfig.isDischarging = YES;
@@ -401,6 +402,10 @@ BOOL setChargeLimit(int limit, NSError **error) {
             // Exact match -> Hold at current percentage
             gConfig.isDischarging = NO;
         }
+    } else {
+        // On Battery: charge limit is simply a future cap; no AC discharge or top-up active
+        gConfig.isDischarging = NO;
+        gConfig.isTopUpActive = NO;
     }
 
     if (limit < 100) {
@@ -514,6 +519,13 @@ void stopChargingAtCurrentLevel(void) {
 
 void toggleDischarge(void) {
     ensureConfigLoaded();
+    BatteryTelemetry tel = getBatteryTelemetry();
+    if (!tel.externalConnected) {
+        // Discharging while on battery is the normal operating mode; no AC discharge switch needed
+        gConfig.isDischarging = NO;
+        saveProConfig();
+        return;
+    }
     gConfig.isDischarging = !gConfig.isDischarging;
     if (gConfig.isDischarging) {
         gConfig.isTopUpActive = NO;
@@ -785,7 +797,17 @@ void runEngineCycle(void) {
     }
 
     // 3. Discharge Mode & Dynamic Target Monitoring
-    if (gConfig.isDischarging) {
+    if (!tel.externalConnected) {
+        // If unplugged, clear forced discharge state so normal battery operation resumes
+        if (gConfig.isDischarging) {
+            gConfig.isDischarging = NO;
+            saveProConfig();
+            if (isHelperInstalledAndRunning()) {
+                sendHelperCommand("SET_DISCHARGE 0", NULL, 0);
+                sendHelperCommand("SET_LED 0", NULL, 0);
+            }
+        }
+    } else if (gConfig.isDischarging) {
         if (tel.currentCapacity <= gConfig.chargeLimit) {
             // Reached target limit! Stop discharge and hold at limit
             gConfig.isDischarging = NO;
@@ -829,12 +851,16 @@ void runEngineCycle(void) {
 ChargeState getOverallChargeState(void) {
     BatteryTelemetry tel = getBatteryTelemetry();
 
-    // Forced discharge overrides external connection check (because CHIE=1 cuts AC sink)
+    // When unplugged from AC power, the Mac is always on battery
+    if (!tel.externalConnected) {
+        return ChargeStateDisconnected;
+    }
+
+    // Forced discharge on AC power
     if (gConfig.isDischarging) {
         return ChargeStateDischarging;
     }
 
-    if (!tel.externalConnected) return ChargeStateDisconnected;
     if (gConfig.calibrationPhase != CalibrationPhaseIdle) return ChargeStateCalibration;
     if (gConfig.isHeatPaused) return ChargeStateHeatPaused;
     if (gConfig.isTopUpActive) return ChargeStateTopUp;
@@ -872,6 +898,44 @@ NSString *getChargeStateDescription(ChargeState state) {
     }
 }
 
+static double sCachedSystemHealth = 0.0;
+static NSTimeInterval sLastSystemHealthCheck = 0;
+
+static double getSystemMaximumCapacityPercent(void) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (sCachedSystemHealth > 0.0 && (now - sLastSystemHealthCheck) < 300.0) { // Cache for 5 mins
+        return sCachedSystemHealth;
+    }
+    
+    @autoreleasepool {
+        NSTask *task = [[NSTask alloc] init];
+        task.launchPath = @"/usr/sbin/system_profiler";
+        task.arguments = @[@"SPPowerDataType", @"-detailLevel", @"mini"];
+        NSPipe *pipe = [NSPipe pipe];
+        task.standardOutput = pipe;
+        @try {
+            [task launch];
+            NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+            [task waitUntilExit];
+            NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+                if ([line containsString:@"Maximum Capacity:"]) {
+                    NSRange range = [line rangeOfString:@"Maximum Capacity:"];
+                    NSString *valStr = [[line substringFromIndex:range.location + range.length] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                    valStr = [valStr stringByReplacingOccurrencesOfString:@"%" withString:@""];
+                    double val = [valStr doubleValue];
+                    if (val > 0.0) {
+                        sCachedSystemHealth = val;
+                        sLastSystemHealthCheck = now;
+                        return val;
+                    }
+                }
+            }
+        } @catch (NSException *e) {}
+    }
+    return 0.0;
+}
+
 BatteryTelemetry getBatteryTelemetry(void) {
     BatteryTelemetry tel;
     memset(&tel, 0, sizeof(tel));
@@ -890,17 +954,36 @@ BatteryTelemetry getBatteryTelemetry(void) {
         tel.maxCapacity = [props[@"MaxCapacity"] intValue];
         tel.cycleCount = [props[@"CycleCount"] intValue];
         
-        BOOL extConn = [props[@"ExternalConnected"] boolValue];
-        if (!extConn) {
-            NSArray *fed = props[@"FedDetails"];
-            if ([fed isKindOfClass:[NSArray class]]) {
-                for (NSDictionary *d in fed) {
-                    if ([d isKindOfClass:[NSDictionary class]] && [d[@"FedExternalConnected"] boolValue]) {
-                        extConn = YES;
-                        break;
+        // Check power source via IOPowerSources (authoritative source macOS uses for menu bar)
+        BOOL extConn = NO;
+        CFTypeRef psInfo = IOPSCopyPowerSourcesInfo();
+        if (psInfo) {
+            CFStringRef psType = IOPSGetProvidingPowerSourceType(psInfo);
+            if (psType && CFStringCompare(psType, CFSTR(kIOPMACPowerKey), 0) == kCFCompareEqualTo) {
+                extConn = YES;
+            } else {
+                CFArrayRef psList = IOPSCopyPowerSourcesList(psInfo);
+                if (psList) {
+                    CFIndex psCount = CFArrayGetCount(psList);
+                    for (CFIndex i = 0; i < psCount; i++) {
+                        CFDictionaryRef psDesc = IOPSGetPowerSourceDescription(psInfo, CFArrayGetValueAtIndex(psList, i));
+                        if (psDesc) {
+                            CFStringRef state = CFDictionaryGetValue(psDesc, CFSTR(kIOPSPowerSourceStateKey));
+                            if (state && CFStringCompare(state, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo) {
+                                extConn = YES;
+                                break;
+                            }
+                        }
                     }
+                    CFRelease(psList);
                 }
             }
+            CFRelease(psInfo);
+        }
+
+        // Fallback to IORegistry properties if IOPS was indeterminate
+        if (!extConn) {
+            extConn = [props[@"ExternalConnected"] boolValue];
         }
         tel.externalConnected = extConn;
 
@@ -922,7 +1005,10 @@ BatteryTelemetry getBatteryTelemetry(void) {
             tel.designCapacity = [battData[@"DesignCapacity"] intValue];
             tel.fullyCharged = [battData[@"FullyCharged"] boolValue];
 
-            if (tel.designCapacity > 0) {
+            double sysHealth = getSystemMaximumCapacityPercent();
+            if (sysHealth > 0.0) {
+                tel.healthPercentage = sysHealth;
+            } else if (tel.designCapacity > 0) {
                 tel.healthPercentage = ((double)tel.rawMaxCapacity / (double)tel.designCapacity) * 100.0;
             }
         }
