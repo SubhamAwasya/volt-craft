@@ -982,8 +982,28 @@ BatteryTelemetry getBatteryTelemetry(void) {
         }
 
         // Fallback to IORegistry properties if IOPS was indeterminate
+        // (Note: During forced discharge, SMC cuts the AC power sink so IOPS reports 'Battery Power'.
+        // We check the physical hardware port controller contracts to see if the charger remains plugged in.)
         if (!extConn) {
-            extConn = [props[@"ExternalConnected"] boolValue];
+            if ([props[@"ExternalConnected"] boolValue]) {
+                extConn = YES;
+            } else {
+                NSArray *ports = props[@"PortControllerInfo"];
+                if ([ports isKindOfClass:[NSArray class]]) {
+                    for (NSDictionary *p in ports) {
+                        if ([p isKindOfClass:[NSDictionary class]]) {
+                            int attach = [p[@"PortControllerAttachCount"] intValue];
+                            int detach = [p[@"PortControllerDetachCount"] intValue];
+                            int maxPower = [p[@"PortControllerMaxPower"] intValue];
+                            int pdst = [p[@"PortControllerPDst"] intValue];
+                            if ((attach > detach) && (maxPower > 0 || pdst > 0)) {
+                                extConn = YES;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
         tel.externalConnected = extConn;
 
