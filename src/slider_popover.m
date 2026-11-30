@@ -128,6 +128,7 @@
 @property (nonatomic, strong) ActionPillButton *topUpButton;
 @property (nonatomic, strong) ActionPillButton *dischargeButton;
 @property (nonatomic, strong) NSTextField *footerLabel;
+@property (nonatomic, strong) NSTimer *sliderDebounceTimer;
 
 @end
 
@@ -374,11 +375,14 @@
     }
 
     self.limitValueLabel.stringValue = [NSString stringWithFormat:@"%d%%", cfg->chargeLimit];
-    self.limitSlider.integerValue = cfg->chargeLimit;
+    if (!self.sliderDebounceTimer) {
+        self.limitSlider.integerValue = cfg->chargeLimit;
+    }
 
     // Refresh all 10 presets (55% to 100%)
     for (NSButton *btn in self.presetButtons) {
-        BOOL isMatch = (btn.tag == cfg->chargeLimit);
+        int activeVal = self.sliderDebounceTimer ? (int)self.limitSlider.integerValue : cfg->chargeLimit;
+        BOOL isMatch = (btn.tag == activeVal);
         [self updatePresetButton:btn isSelected:isMatch];
     }
 
@@ -453,11 +457,25 @@
 - (void)onSliderChanged:(NSSlider *)sender {
     int limit = (int)sender.integerValue;
     self.limitValueLabel.stringValue = [NSString stringWithFormat:@"%d%%", limit];
-    setChargeLimit(limit, NULL);
-    [self refreshUI];
-    if ([self.delegate respondsToSelector:@selector(popoverDidChangeChargeLimit)]) {
-        [self.delegate popoverDidChangeChargeLimit];
+
+    // Highlight matching preset button in real time as slider moves
+    for (NSButton *btn in self.presetButtons) {
+        [self updatePresetButton:btn isSelected:(btn.tag == limit)];
     }
+
+    // Debounce slider hardware write by 0.3s so dragging doesn't rapidly cycle hardware commands
+    [self.sliderDebounceTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.sliderDebounceTimer = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:NO block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.sliderDebounceTimer = nil;
+        setChargeLimit(limit, NULL);
+        [strongSelf refreshUI];
+        if ([strongSelf.delegate respondsToSelector:@selector(popoverDidChangeChargeLimit)]) {
+            [strongSelf.delegate popoverDidChangeChargeLimit];
+        }
+    }];
 }
 
 - (void)onPresetClicked:(NSButton *)sender {

@@ -19,9 +19,11 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
 @property (nonatomic, assign) CGFloat animPhase;
 @property (nonatomic, strong) MainWindowController *mainController;
 @property (nonatomic, assign) CFRunLoopSourceRef powerSourceRunLoopSource;
+@property (nonatomic, strong) NSTimer *debounceTimer;
 
 - (void)updateStatus;
 - (void)togglePopover:(id)sender;
+- (void)scheduleDebouncedEngineCycle:(NSTimeInterval)delay;
 
 @end
 

@@ -4,13 +4,9 @@
 
 static void powerSourceChangedCallback(void *context) {
     VoltCraftAppDelegate *delegate = (__bridge VoltCraftAppDelegate *)context;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        runEngineCycle();
-        [delegate updateStatus];
-        if (delegate.popover.isShown) {
-            [delegate.popoverVC refreshUI];
-        }
-    });
+    // 0.8s debounce delay between switching to prevent rapid transient fluttering
+    // when AC connects, disconnects, or when SMC toggles the charging inhibit
+    [delegate scheduleDebouncedEngineCycle:0.8];
 }
 #import "battery_core.h"
 #import "slider_popover.h"
@@ -382,6 +378,10 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
 }
 
 - (void)dealloc {
+    if (self.debounceTimer) {
+        [self.debounceTimer invalidate];
+        self.debounceTimer = nil;
+    }
     if (self.powerSourceRunLoopSource) {
         CFRunLoopRemoveSource(CFRunLoopGetCurrent(), self.powerSourceRunLoopSource, kCFRunLoopDefaultMode);
         CFRelease(self.powerSourceRunLoopSource);
@@ -390,7 +390,28 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)scheduleDebouncedEngineCycle:(NSTimeInterval)delay {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.debounceTimer invalidate];
+        __weak typeof(self) weakSelf = self;
+        self.debounceTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer * _Nonnull timer) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.debounceTimer = nil;
+            runEngineCycle();
+            [strongSelf updateStatus];
+            if (strongSelf.popover.isShown) {
+                [strongSelf.popoverVC refreshUI];
+            }
+        }];
+    });
+}
+
 - (void)onTimerTick {
+    if (self.debounceTimer) {
+        // Debounce delay is actively settling a power event, skip periodic tick until settled
+        return;
+    }
     runEngineCycle();
     [self updateStatus];
     if (self.popover.isShown) {
