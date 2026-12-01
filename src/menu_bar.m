@@ -194,12 +194,18 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
         NSRect capRect = NSMakeRect(capX, capY, capW, capH);
         NSBezierPath *cap = [NSBezierPath bezierPathWithRoundedRect:capRect xRadius:1.0 yRadius:1.0];
 
-        // Appearance Check
+        // Appearance Check: inspect currentDrawingAppearance so the menu bar icon adapts dynamically
+        // to the menu bar's live background (Light/VibrantLight vs Dark/VibrantDark), not just global NSApp theme.
         BOOL isDark = YES;
-        if (@available(macOS 10.14, *)) {
-            NSAppearanceName bestMatch = [[NSApp effectiveAppearance] bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-            isDark = [bestMatch isEqualToString:NSAppearanceNameDarkAqua];
-        }
+        NSAppearance *curApp = [NSAppearance currentDrawingAppearance];
+        NSAppearanceName bestMatch = [curApp bestMatchFromAppearancesWithNames:@[
+            NSAppearanceNameAqua,
+            NSAppearanceNameVibrantLight,
+            NSAppearanceNameDarkAqua,
+            NSAppearanceNameVibrantDark
+        ]];
+        isDark = ([bestMatch isEqualToString:NSAppearanceNameDarkAqua] ||
+                  [bestMatch isEqualToString:NSAppearanceNameVibrantDark]);
 
         // 1. Unfilled Background Shell
         NSColor *shellBgColor;
@@ -208,7 +214,7 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
                                   : [NSColor colorWithCalibratedWhite:0.0 alpha:0.12];
         } else {
             shellBgColor = isDark ? [NSColor colorWithCalibratedWhite:0.35 alpha:0.30]
-                                  : [NSColor colorWithCalibratedWhite:0.0 alpha:0.08];
+                                  : [NSColor colorWithCalibratedWhite:0.0 alpha:0.07];
         }
         [shellBgColor setFill];
         [body fill];
@@ -218,9 +224,9 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
         BOOL isFillDark = NO;
 
         if (cfg->iconColorMode == 1) {
-            // Monochrome Mode: Pure crisp white / silver
+            // Monochrome Mode: Crisp white on dark menu bar, deep charcoal-black on light menu bar
             fillColor = isDark ? [NSColor colorWithCalibratedWhite:0.95 alpha:1.0]
-                               : [NSColor colorWithCalibratedWhite:0.25 alpha:1.0];
+                               : [NSColor colorWithCalibratedWhite:0.12 alpha:0.92];
             isFillDark = !isDark;
         } else {
             // Dynamic State Colors
@@ -243,11 +249,12 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
                 fillColor = [NSColor colorWithCalibratedRed:1.0 green:0.25 blue:0.25 alpha:1.0];
                 isFillDark = YES; // White text over red
             } else {
-                // Holding at limit on AC, or on battery > 20%: Clean crisp white/silver
+                // Holding at limit on AC, or on battery > 20%:
+                // Crisp white on dark menu bar, deep charcoal-black on light menu bar
                 if (isDark) {
                     fillColor = [NSColor colorWithCalibratedWhite:0.95 alpha:1.0];
                 } else {
-                    fillColor = [NSColor colorWithCalibratedWhite:0.35 alpha:1.0];
+                    fillColor = [NSColor colorWithCalibratedWhite:0.12 alpha:0.92];
                     isFillDark = YES;
                 }
             }
@@ -282,9 +289,9 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
             }
             NSFont *font = [NSFont systemFontOfSize:fontSize weight:NSFontWeightBold];
 
-            // Pass A: Over unfilled background -> Clean Crisp White in Dark Mode
+            // Pass A: Over unfilled background -> Crisp White on Dark Menu Bar, Near-Black on Light Menu Bar
             NSColor *unfilledTextColor = isDark ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
-                                                : [NSColor colorWithCalibratedWhite:0.1 alpha:0.95];
+                                                : [NSColor colorWithCalibratedWhite:0.08 alpha:0.95];
             [NSGraphicsContext saveGraphicsState];
             [body addClip];
             NSDictionary *unfilledAttrs = @{
@@ -307,14 +314,14 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
             [NSGraphicsContext restoreGraphicsState];
         }
 
-        // 5. Crisp Outer Border Stroke & Cap (High visibility in Dark Mode)
+        // 5. Crisp Outer Border Stroke & Cap (Adapts to Light / Dark Menu Bar)
         NSColor *borderColor;
         if (cfg->iconHighContrastBorder) {
             borderColor = isDark ? [NSColor colorWithCalibratedWhite:1.0 alpha:0.85]
-                                 : [NSColor colorWithCalibratedWhite:0.1 alpha:0.85];
+                                 : [NSColor colorWithCalibratedWhite:0.08 alpha:0.88];
         } else {
             borderColor = isDark ? [NSColor colorWithCalibratedWhite:0.70 alpha:0.45]
-                                 : [NSColor colorWithCalibratedWhite:0.25 alpha:0.45];
+                                 : [NSColor colorWithCalibratedWhite:0.18 alpha:0.50];
         }
         [borderColor setStroke];
         [body setLineWidth:strokeW];
@@ -363,6 +370,20 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
                                                  name:kVoltCraftIconConfigChangedNotification
                                                object:nil];
 
+    // Refresh menu bar icon immediately on system theme, desktop space, or display changes
+    [[NSDistributedNotificationCenter defaultCenter] addObserver:self
+                                                        selector:@selector(onAppearanceOrSpaceChanged)
+                                                            name:@"AppleInterfaceThemeChangedNotification"
+                                                          object:nil];
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                           selector:@selector(onAppearanceOrSpaceChanged)
+                                                               name:NSWorkspaceActiveSpaceDidChangeNotification
+                                                             object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppearanceOrSpaceChanged)
+                                                 name:NSApplicationDidChangeScreenParametersNotification
+                                               object:nil];
+
     // Background engine cycle timer every 2 seconds
     self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
                                                          target:self
@@ -388,6 +409,14 @@ NSImage *createVoltCraftStatusIconAnimated(int percentage, ChargeState state, BO
         self.powerSourceRunLoopSource = NULL;
     }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+    [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
+}
+
+- (void)onAppearanceOrSpaceChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self renderStatusBarIcon];
+    });
 }
 
 - (void)scheduleDebouncedEngineCycle:(NSTimeInterval)delay {
