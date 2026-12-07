@@ -32,7 +32,9 @@ app: $(TARGET)
 	codesign --force --deep -s - $(APP_NAME)
 
 install: app
+	rm -rf /Applications/$(APP_NAME)
 	cp -R $(APP_NAME) /Applications/
+	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u $(CURDIR)/$(APP_NAME) >/dev/null 2>&1 || true
 	rm -rf $(APP_NAME)
 
 clean:
